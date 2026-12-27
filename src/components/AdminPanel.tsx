@@ -3,6 +3,7 @@ import { useAuth } from '@clerk/react';
 import { AlertCircle, CalendarDays, Check, CheckCircle2, ChevronLeft, Clock3, LockKeyhole, MessageCircle, Search, Send, Trash2 } from 'lucide-react';
 import { AdminCalendar, SlotSetting, SlotSettingsForm } from './AdminCalendar';
 import { AdminContentManager } from './AdminContentManager';
+import { WalkInAppointment } from './WalkInAppointment';
 import { formatAppointmentTime, getAppointmentTimeMinutes } from '../appointmentSchedule';
 import centerPhoto from '../assets/images/DELFIN.png';
 
@@ -82,7 +83,7 @@ export const AdminPanel: React.FC = () => {
   const [appointments, setAppointments] = useState<AppointmentRow[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [slotSettings, setSlotSettings] = useState<SlotSetting[]>([]);
-  const [activeTab, setActiveTab] = useState<'requests' | 'priority' | 'completed' | 'missed' | 'calendar' | 'content'>('requests');
+  const [activeTab, setActiveTab] = useState<'requests' | 'priority' | 'completed' | 'missed' | 'calendar' | 'content' | 'walk-in'>('requests');
   const [selectedId, setSelectedId] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [appointmentDateFilter, setAppointmentDateFilter] = useState('');
@@ -269,9 +270,10 @@ export const AdminPanel: React.FC = () => {
             { id: 'completed', label: `Completed appointments (${counts.completed})` },
             { id: 'missed', label: `Missed appointments (${counts.missed})` },
             { id: 'calendar', label: 'Calendar & availability' },
+            { id: 'walk-in', label: 'Walk-in booking' },
             { id: 'content', label: 'Website content' },
           ].map(({ id, label }) => (
-            <button key={id} type="button" onClick={() => { setActiveTab(id as 'requests' | 'priority' | 'completed' | 'missed' | 'calendar' | 'content'); setSelectedId(''); }} className={`min-h-11 min-w-max flex-1 whitespace-nowrap rounded-sm px-3 py-2.5 text-center text-xs font-bold sm:px-4 sm:text-sm ${activeTab === id ? 'bg-[#0f4d3c] text-white' : 'text-[#66736f] hover:bg-[#f2f7f4] hover:text-[#0f4d3c]'}`}>{label}</button>
+            <button key={id} type="button" onClick={() => { setActiveTab(id as 'requests' | 'priority' | 'completed' | 'missed' | 'calendar' | 'content' | 'walk-in'); setSelectedId(''); }} className={`min-h-11 min-w-max flex-1 whitespace-nowrap rounded-sm px-3 py-2.5 text-center text-xs font-bold sm:px-4 sm:text-sm ${activeTab === id ? 'bg-[#0f4d3c] text-white' : 'text-[#66736f] hover:bg-[#f2f7f4] hover:text-[#0f4d3c]'}`}>{label}</button>
           ))}
         </nav>
 
@@ -285,6 +287,8 @@ export const AdminPanel: React.FC = () => {
           />
         ) : activeTab === 'content' ? (
           <AdminContentManager />
+        ) : activeTab === 'walk-in' ? (
+          <WalkInAppointment onCreated={() => void loadWorkspace()} />
         ) : (
         <section className="grid min-w-0 overflow-hidden rounded-md border border-[#dce7e1] bg-white shadow-sm lg:min-h-[640px] lg:grid-cols-[350px_minmax(0,1fr)]">
           <aside className={`${selected ? 'hidden lg:block' : ''} min-w-0 border-b border-[#dce7e1] lg:border-b-0 lg:border-r`}>

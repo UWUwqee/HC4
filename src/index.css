@@ -429,6 +429,34 @@ button, a {
   }
 }
 
+@media print {
+  @page {
+    margin: 14mm;
+  }
+
+  body * {
+    visibility: hidden !important;
+  }
+
+  .appointment-print-card,
+  .appointment-print-card * {
+    visibility: visible !important;
+  }
+
+  .appointment-print-card {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+    max-width: none !important;
+    border: 0 !important;
+    padding: 0 !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+}
+
 @media (max-width: 639px) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,

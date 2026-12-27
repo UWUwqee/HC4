@@ -1,13 +1,18 @@
 import 'dotenv/config';
 import { createClient } from '@libsql/client';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { verifyToken } from '@clerk/backend';
 import { clinicPublicSettingKeys, ensureSiteContent, getContentDatabase, readSiteContent, validateSiteContent } from './site-content-store.js';
 import {
+  APPOINTMENT_TIME_SLOTS,
   formatAppointmentTime,
+  getEarliestAppointmentDate,
+  getLatestAppointmentDate,
   getAppointmentTimePeriod,
+  isAppointmentTimeAvailable,
 } from '../src/appointmentSchedule.js';
+import { COVERAGE_AREAS } from '../src/data/delfinSalongaClinicInfo.js';
 
 type ApiRequest = IncomingMessage & { body?: unknown; headers: IncomingMessage['headers'] & { authorization?: string } };
 type ApiResponse = ServerResponse & {
@@ -16,6 +21,8 @@ type ApiResponse = ServerResponse & {
 };
 
 let database: ReturnType<typeof createClient> | undefined;
+const zones = new Set<string>(COVERAGE_AREAS);
+const guardianRelationships = new Set(['Parent', 'Legal guardian', 'Other guardian']);
 
 function getDatabase() {
   const url = process.env.TURSO_DATABASE_URL;
@@ -257,6 +264,118 @@ export default async function handler(request: ApiRequest, response: ApiResponse
 
   const action = text(body.action, 30);
   try {
+    if (action === 'create_walk_in_appointment') {
+      if (!admin) return response.status(403).json({ error: 'Admin permission is required.' });
+      const patientName = text(body.patientName, 120);
+      const phone = text(body.phone, 32);
+      const address = text(body.address, 250);
+      const chiefComplaint = text(body.chiefComplaint, 2000);
+      const zone = text(body.zone, 40);
+      const serviceId = text(body.serviceId, 80);
+      const preferredDate = text(body.preferredDate, 10);
+      const preferredTime = text(body.preferredTime, 30);
+      const age = body.age;
+      const guardianName = text(body.guardianName, 120);
+      const guardianRelationship = text(body.guardianRelationship, 60);
+      const dateIsValid = /^\d{4}-\d{2}-\d{2}$/.test(preferredDate)
+        && !Number.isNaN(Date.parse(`${preferredDate}T00:00:00Z`))
+        && new Date(`${preferredDate}T00:00:00Z`).toISOString().slice(0, 10) === preferredDate;
+      const now = new Date();
+      const earliestDate = getEarliestAppointmentDate(now);
+      const latestDate = getLatestAppointmentDate(now);
+
+      if (patientName.length < 2) return response.status(400).json({ error: 'Enter the patient’s full name.' });
+      if (phone && !/^\+639\d{9}$/.test(phone)) {
+        return response.status(400).json({ error: 'Enter a Philippine mobile number with +63 and 10 digits, or leave it blank.' });
+      }
+      if (chiefComplaint.length < 2) return response.status(400).json({ error: 'Enter the reason for the appointment.' });
+      if (typeof age !== 'number' || !Number.isInteger(age) || age < 0 || age > 110) {
+        return response.status(400).json({ error: 'Enter a valid age from 0 to 110.' });
+      }
+      if (age <= 17 && (guardianName.length < 2 || !guardianRelationships.has(guardianRelationship))) {
+        return response.status(400).json({ error: 'Enter the attending parent or guardian for patients aged 17 and younger.' });
+      }
+      if (!zones.has(zone)) return response.status(400).json({ error: 'Select a valid barangay.' });
+      if (!/^[a-zA-Z0-9_-]{1,80}$/.test(serviceId)) return response.status(400).json({ error: 'Select a valid service.' });
+      if (!dateIsValid || preferredDate < earliestDate || preferredDate > latestDate) {
+        return response.status(400).json({ error: `Choose an appointment date between ${earliestDate} and ${latestDate} (Philippines time).` });
+      }
+      if (!APPOINTMENT_TIME_SLOTS.includes(preferredTime)
+        || !isAppointmentTimeAvailable(preferredDate, preferredTime, now)) {
+        return response.status(400).json({ error: 'Choose an available half-hour appointment time between 9:00 AM and 2:00 PM.' });
+      }
+
+      const contentDb = getContentDatabase();
+      if (!contentDb) return response.status(503).json({ error: 'Appointment services are temporarily unavailable.' });
+      await ensureSiteContent(contentDb);
+      const serviceResult = await contentDb.execute({
+        sql: `SELECT content_json FROM public_site_content
+              WHERE content_type = 'service' AND content_id = ? AND published = 1 AND deleted = 0`,
+        args: [serviceId],
+      });
+      if (!serviceResult.rows[0]) {
+        return response.status(400).json({ error: 'Select a currently available appointment service.' });
+      }
+      const service = JSON.parse(String(serviceResult.rows[0].content_json)) as { title?: unknown };
+      const serviceName = typeof service.title === 'string' ? service.title.trim().slice(0, 160) : '';
+      if (!serviceName) return response.status(400).json({ error: 'The selected service is not configured for appointments.' });
+
+      const id = randomUUID();
+      const referenceCode = `MFHC-${randomBytes(4).toString('hex').toUpperCase()}`;
+      const createdAt = new Date().toISOString();
+      const transaction = await db.transaction('write');
+      try {
+        const occupiedSlot = await transaction.execute({
+          sql: `SELECT 1 FROM appointment_requests
+                WHERE preferred_date = ? AND preferred_time = ?
+                  AND status IN ('pending', 'confirmed')
+                LIMIT 1`,
+          args: [preferredDate, preferredTime],
+        });
+        if (occupiedSlot.rows[0]) {
+          await transaction.commit();
+          return response.status(409).json({ error: 'This appointment time is already booked. Choose another time.' });
+        }
+        const slotSettings = await transaction.execute({
+          sql: `SELECT blocked FROM appointment_slot_settings
+                WHERE appointment_date = ? AND time_slot IN ('all_day', ?, ?)`,
+          args: [preferredDate, preferredTime, getAppointmentTimePeriod(preferredTime)],
+        });
+        if (slotSettings.rows.some((setting) => Number(setting.blocked) === 1)) {
+          await transaction.commit();
+          return response.status(409).json({ error: 'The selected date or time is blocked. Choose another slot.' });
+        }
+        await transaction.execute({
+          sql: `INSERT INTO appointment_requests (
+            id, owner_uid, reference_code, patient_name, phone, address, chief_complaint, age,
+            guardian_name, guardian_relationship, guardian_consent, priority_categories,
+            zone, service_id, service_name, preferred_date, preferred_time, privacy_consent,
+            attendance_consent, early_arrival_consent, status, chat_status, created_at
+          ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?, ?, ?, 0, 0, 0, 'confirmed', 'closed', ?)`,
+          args: [
+            id, referenceCode, patientName, phone, address, chiefComplaint, age,
+            age <= 17 ? guardianName : null,
+            age <= 17 ? guardianRelationship : null,
+            zone, serviceId, serviceName, preferredDate, preferredTime, createdAt,
+          ],
+        });
+        await transaction.commit();
+      } catch (error) {
+        await transaction.rollback();
+        throw error;
+      }
+      return response.status(201).json({
+        appointmentId: id,
+        referenceCode,
+        preferredDate,
+        preferredTime,
+        patientName,
+        serviceName,
+        zone,
+        status: 'confirmed',
+      });
+    }
+
     if (action === 'mark_chat_read') {
       if (admin) return response.status(403).json({ error: 'Only patient accounts can mark patient messages as read.' });
       if (!appointmentId) return response.status(400).json({ error: 'Appointment is required.' });

@@ -153,6 +153,7 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), appointmentsApiDevPlugin()],
     build: {
+      manifest: 'asset-manifest.json',
       sourcemap: false,
     },
     define: {

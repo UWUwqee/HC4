@@ -1,0 +1,18 @@
+{
+  "name": "Delfin Salonga Health Center Offline Appointment Scanner",
+  "short_name": "DSHC Scanner",
+  "description": "Scan and display appointment QR details without internet.",
+  "start_url": "/?offline-scan=1",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f7f4",
+  "theme_color": "#0f4d3c",
+  "icons": [
+    {
+      "src": "/offline-scanner-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
